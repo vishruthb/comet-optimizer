@@ -1,0 +1,9 @@
+[project]
+name = "comet-optimizer"
+version = "0.1.0"
+description = "Muon-family row-balanced matrix optimizer research artifact"
+requires-python = ">=3.10"
+dependencies = ["torch"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
