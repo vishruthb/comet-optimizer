@@ -1,6 +1,8 @@
 # Comet
 
-<img src="cat.jpg" alt="A kitten with a maple leaf on its head" width="144" align="right">
+<p align="center">
+  <img src="cat.jpg" alt="A kitten with a maple leaf on its head" width="120">
+</p>
 
 Comet is a PyTorch optimizer for **2D hidden weights**. It started as a
 nanochat experiment exploring how much of Aurora's row balancing can be
