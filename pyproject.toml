@@ -1,9 +1,24 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "comet-optimizer"
 version = "0.1.0"
-description = "Muon-family row-balanced matrix optimizer research artifact"
+description = "Muon-style PyTorch optimizer with selective row balancing for hidden matrices"
+readme = "README.md"
+license = {file = "LICENSE"}
 requires-python = ">=3.10"
 dependencies = ["torch"]
+
+[project.optional-dependencies]
+dev = ["pytest>=7", "ruff>=0.9"]
+
+[project.urls]
+Repository = "https://github.com/vishruthb/comet-optimizer"
+
+[tool.setuptools]
+packages = ["comet_optimizer"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
