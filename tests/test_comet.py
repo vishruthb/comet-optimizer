@@ -8,6 +8,7 @@ from comet_optimizer import (
     comet2_update,
     comet_update,
     equilibrate_update,
+    factored_variance_reduction,
     mano_update,
     mud_update,
     muon_update,
@@ -27,6 +28,22 @@ from comet_optimizer import (
     trasmuon_update,
     vamuon_update,
 )
+
+
+def test_half_precision_variance_reduction_handles_zero_rows():
+    # The inverse square root must remain finite even for an untouched row.
+    for dtype in (torch.float16, torch.bfloat16, torch.float32):
+        update = torch.zeros(8, 4, dtype=dtype)
+        state = new_second_momentum_buffer(update)
+        result = factored_variance_reduction(update, state)
+        assert torch.equal(result, update)
+
+        update[0] = 1
+        result = factored_variance_reduction(update, state)
+        assert result.dtype == dtype
+        assert torch.isfinite(result).all()
+        assert torch.equal(result[1:], update[1:])
+        assert result[0].norm() > 0
 
 
 def test_comet_update_is_finite_for_rectangular_shapes():
