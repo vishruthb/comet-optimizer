@@ -1,9 +1,4 @@
-"""Deterministic synthetic matrix benchmark for Comet.
-
-This is intentionally small and dependency-light. It optimizes a two-layer MLP
-on a fixed random regression task and compares AdamW, a Muon-style matrix
-baseline, and Comet.
-"""
+"""Compare matrix optimizers on a two-layer regression task with fixed teacher data."""
 
 from __future__ import annotations
 
@@ -20,12 +15,11 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from comet_optimizer import Comet, muon_update, new_second_momentum_buffer
 
-
 COMET_VARIANTS = {
     "comet": {},
     "comet_rect": {"update_mode": "comet_rect"},
-    "aurora": {"update_mode": "aurora", "pp_beta": 0.5, "pp_blend": 1.0},
-    "aurora_vr": {"update_mode": "aurora_vr", "pp_beta": 0.5, "pp_blend": 1.0},
+    "aurora": {"update_mode": "aurora"},
+    "aurora_vr": {"update_mode": "aurora_vr"},
     "mano": {"update_mode": "mano"},
     "namo": {"update_mode": "namo"},
     "namo_d": {"update_mode": "namo_d"},
@@ -80,7 +74,11 @@ def make_data(samples: int, width: int, device: torch.device, seed: int):
 
 
 class MatrixMuon(torch.optim.Optimizer):
-    """Small standalone Muon baseline for the synthetic matrix benchmark."""
+    """Standalone Muon control with the original benchmark's rounding behavior.
+
+    Keep the scalar alpha in add_ below. Multiplying by a tensor learning rate
+    before addition changes the results of historical seeded runs.
+    """
 
     def __init__(
         self,
@@ -142,106 +140,94 @@ class MatrixMuon(torch.optim.Optimizer):
         return loss
 
 
+def make_optimizer(name, params, args):
+    """Return the optimizer and the same settings passed to its constructor."""
+    if name == "adamw":
+        settings = dict(lr=args.adamw_lr, betas=(0.8, 0.95), weight_decay=args.weight_decay)
+        return torch.optim.AdamW(params, **settings), settings
+    if name == "muon":
+        settings = dict(
+            lr=args.muon_lr,
+            momentum=0.95,
+            beta2=args.beta2,
+            weight_decay=args.weight_decay,
+        )
+        return MatrixMuon(params, **settings), settings
+
+    variant = COMET_VARIANTS[name]
+    settings = dict(
+        update_mode="comet",
+        lr=args.comet_lr,
+        momentum=0.95,
+        beta2=args.beta2,
+        weight_decay=args.weight_decay,
+        pp_iterations=args.pp_iterations,
+        pp_beta=args.pp_beta,
+        pp_blend=args.pp_blend,
+        adago_gamma=None if args.adago_gamma < 0 else args.adago_gamma,
+        adago_eps=args.adago_eps,
+        adago_v0=args.adago_v0,
+        muon2f_beta2=args.muon2f_beta2,
+        muon2f_eps=args.muon2f_eps,
+        muon2f_ns_steps=args.muon2f_ns_steps,
+        muon2_beta2=args.muon2_beta2,
+        muon2_eps=args.muon2_eps,
+        muon2_ns_steps=args.muon2_ns_steps,
+        mud_passes=args.mud_passes,
+        mud_eps=args.mud_eps,
+        vamuon_gamma=args.vamuon_gamma,
+        vamuon_eps=args.vamuon_eps,
+    )
+    settings.update(variant)
+    if args.pp_blend_final >= 0:
+        settings["pp_blend_final"] = args.pp_blend_final
+        settings["pp_blend_steps"] = args.pp_blend_steps if args.pp_blend_steps > 0 else args.steps
+    if "equilibration_strength_final" in settings:
+        settings["equilibration_strength_steps"] = args.steps
+    return Comet(params, **settings), settings
+
+
 def run_one(name: str, args, device: torch.device, seed: int):
     torch.manual_seed(seed)
     model = TinyMLP(args.width, args.hidden).to(device)
     x, y = make_data(args.samples, args.width, device, args.data_seed)
-    if name == "adamw":
-        opt = torch.optim.AdamW(model.parameters(), lr=args.adamw_lr, betas=(0.8, 0.95), weight_decay=args.weight_decay)
-        hparams = {"lr": args.adamw_lr}
-    elif name == "muon":
-        opt = MatrixMuon(model.parameters(), lr=args.muon_lr, momentum=0.95, beta2=args.beta2, weight_decay=args.weight_decay)
-        hparams = {"lr": args.muon_lr, "beta2": args.beta2}
-    elif name in COMET_VARIANTS:
-        pp_blend_final = None if args.pp_blend_final < 0 else args.pp_blend_final
-        pp_blend_steps = None if pp_blend_final is None else (args.pp_blend_steps if args.pp_blend_steps > 0 else args.steps)
-        variant = COMET_VARIANTS[name]
-        opt = Comet(
-            model.parameters(),
-            lr=args.comet_lr,
-            momentum=0.95,
-            beta2=args.beta2,
-            weight_decay=args.weight_decay,
-            pp_iterations=args.pp_iterations,
-            pp_beta=args.pp_beta,
-            pp_blend=variant.get("pp_blend", args.pp_blend),
-            pp_blend_final=pp_blend_final,
-            pp_blend_steps=pp_blend_steps,
-            equilibration_mode=variant.get("equilibration_mode", "none"),
-            equilibration_strength=variant.get("equilibration_strength", 1.0),
-            equilibration_strength_final=variant.get("equilibration_strength_final"),
-            equilibration_strength_steps=args.steps if "equilibration_strength_final" in variant else None,
-            row_tangent=variant.get("row_tangent", False),
-            trust_clip=variant.get("trust_clip"),
-            trust_beta=variant.get("trust_beta", 0.99),
-            adago=variant.get("adago", False),
-            adago_gamma=None if args.adago_gamma < 0 else args.adago_gamma,
-            adago_eps=args.adago_eps,
-            adago_v0=args.adago_v0,
-            update_mode=variant.get("update_mode", "comet"),
-            muon2f_beta2=args.muon2f_beta2,
-            muon2f_eps=args.muon2f_eps,
-            muon2f_ns_steps=args.muon2f_ns_steps,
-            muon2_beta2=args.muon2_beta2,
-            muon2_eps=args.muon2_eps,
-            muon2_ns_steps=args.muon2_ns_steps,
-            mud_passes=args.mud_passes,
-            mud_eps=args.mud_eps,
-            vamuon_gamma=args.vamuon_gamma,
-            vamuon_eps=args.vamuon_eps,
-        )
-        hparams = {
-            "lr": args.comet_lr,
-            "beta2": args.beta2,
-            "pp_iterations": args.pp_iterations,
-            "pp_beta": args.pp_beta,
-            "pp_blend": variant.get("pp_blend", args.pp_blend),
-            "pp_blend_final": pp_blend_final,
-            "pp_blend_steps": pp_blend_steps,
-            **variant,
-            "adago_gamma": None if args.adago_gamma < 0 else args.adago_gamma,
-            "adago_eps": args.adago_eps,
-            "adago_v0": args.adago_v0,
-            "equilibration_strength_steps": args.steps if "equilibration_strength_final" in variant else None,
-            "muon2f_beta2": args.muon2f_beta2,
-            "muon2f_eps": args.muon2f_eps,
-            "muon2f_ns_steps": args.muon2f_ns_steps,
-            "muon2_beta2": args.muon2_beta2,
-            "muon2_eps": args.muon2_eps,
-            "muon2_ns_steps": args.muon2_ns_steps,
-            "mud_passes": args.mud_passes,
-            "mud_eps": args.mud_eps,
-            "vamuon_gamma": args.vamuon_gamma,
-            "vamuon_eps": args.vamuon_eps,
-        }
-    else:
-        raise ValueError(name)
+    opt, hparams = make_optimizer(name, model.parameters(), args)
 
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
         torch.cuda.synchronize(device)
-    start = time.time()
+    start = time.perf_counter()
     losses = []
-    for step in range(args.steps):
+    for _ in range(args.steps):
         pred = model(x)
         loss = torch.nn.functional.mse_loss(pred, y)
         loss.backward()
         opt.step()
         opt.zero_grad(set_to_none=True)
-        losses.append(float(loss.detach().cpu()))
+        losses.append(loss.detach())
     if device.type == "cuda":
         torch.cuda.synchronize(device)
-    elapsed = time.time() - start
+    elapsed = time.perf_counter() - start
+    # Preserve the historical metric: loss on the last forward pass, before its update.
+    losses = torch.stack(losses).cpu().tolist()
     return {
         "optimizer": name,
         "seed": seed,
+        "data_seed": args.data_seed,
+        "device": str(device),
+        "steps": args.steps,
+        "samples": args.samples,
+        "width": args.width,
+        "hidden": args.hidden,
         "hparams": hparams,
         "initial_loss": losses[0],
         "final_loss": losses[-1],
         "min_loss": min(losses),
         "seconds": elapsed,
         "ms_per_step": 1000 * elapsed / args.steps,
-        "peak_memory_mib": (torch.cuda.max_memory_allocated(device) / 1024 / 1024) if device.type == "cuda" else 0,
+        "peak_memory_mib": (torch.cuda.max_memory_allocated(device) / 1024 / 1024)
+        if device.type == "cuda"
+        else 0,
     }
 
 
@@ -281,7 +267,7 @@ def summarize_results(rows: list[dict]) -> list[dict]:
     return summaries
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--steps", type=int, default=100)
@@ -296,11 +282,36 @@ def main():
     parser.add_argument("--pp-iterations", type=int, default=2)
     parser.add_argument("--pp-beta", type=float, default=0.6)
     parser.add_argument("--pp-blend", type=float, default=0.10)
-    parser.add_argument("--pp-blend-final", type=float, default=-1.0, help="final Comet blend for a linear schedule (-1 = constant)")
-    parser.add_argument("--pp-blend-steps", type=int, default=-1, help="schedule length in optimizer steps (default: --steps)")
-    parser.add_argument("--adago-gamma", type=float, default=-1.0, help="AdaGO norm clamp gamma for adago variants (-1 = unclamped)")
-    parser.add_argument("--adago-eps", type=float, default=0.0, help="AdaGO absolute minimum step size for adago variants")
-    parser.add_argument("--adago-v0", type=float, default=0.0, help="AdaGO initial accumulator square root for adago variants")
+    parser.add_argument(
+        "--pp-blend-final",
+        type=float,
+        default=-1.0,
+        help="final Comet blend for a linear schedule (-1 = constant)",
+    )
+    parser.add_argument(
+        "--pp-blend-steps",
+        type=int,
+        default=-1,
+        help="schedule length in optimizer steps (default: --steps)",
+    )
+    parser.add_argument(
+        "--adago-gamma",
+        type=float,
+        default=-1.0,
+        help="AdaGO norm clamp gamma for adago variants (-1 = unclamped)",
+    )
+    parser.add_argument(
+        "--adago-eps",
+        type=float,
+        default=0.0,
+        help="AdaGO absolute minimum step size for adago variants",
+    )
+    parser.add_argument(
+        "--adago-v0",
+        type=float,
+        default=0.0,
+        help="AdaGO initial accumulator square root for adago variants",
+    )
     parser.add_argument("--muon2f-beta2", type=float, default=0.95)
     parser.add_argument("--muon2f-eps", type=float, default=1e-8)
     parser.add_argument("--muon2f-ns-steps", type=int, default=3)
@@ -314,23 +325,43 @@ def main():
     parser.add_argument("--weight-decay", type=float, default=0.0)
     parser.add_argument("--seed", type=int, default=1337)
     parser.add_argument("--data-seed", type=int, default=1234)
-    parser.add_argument("--seeds", default="", help="comma-separated seeds; overrides --seed when set")
-    args = parser.parse_args()
+    parser.add_argument(
+        "--seeds", default="", help="comma-separated seeds; overrides --seed when set"
+    )
+    args = parser.parse_args(argv)
+    for key in ("steps", "samples", "width", "hidden"):
+        if getattr(args, key) < 1:
+            parser.error(f"--{key} must be positive")
+    return args
+
+
+def main(argv=None):
+    args = parse_args(argv)
 
     device = torch.device(args.device)
     names = [name.strip() for name in args.optimizers.split(",") if name.strip()]
+    if not names or len(set(names)) != len(names):
+        raise ValueError("Expected a non-empty list of distinct optimizer names")
     valid = {"adamw", "muon", *COMET_VARIANTS}
     unknown = sorted(set(names) - valid)
     if unknown:
         raise ValueError(f"Unknown optimizers: {unknown}; valid={sorted(valid)}")
 
     seeds = parse_seeds(args.seeds, args.seed)
+    if not seeds or len(set(seeds)) != len(seeds):
+        raise ValueError("Expected a non-empty list of distinct seeds")
     results = [run_one(name, args, device, seed) for seed in seeds for name in names]
     for row in results:
         print(json.dumps(row, sort_keys=True))
-    for row in summarize_results(results):
+    summary = summarize_results(results)
+    for row in summary:
         print(json.dumps(row, sort_keys=True))
-    print(json.dumps({"best_mean_final_loss": min(summarize_results(results), key=lambda r: r["mean_final_loss"])["optimizer"]}, sort_keys=True))
+    print(
+        json.dumps(
+            {"best_mean_final_loss": min(summary, key=lambda r: r["mean_final_loss"])["optimizer"]},
+            sort_keys=True,
+        )
+    )
 
 
 if __name__ == "__main__":
